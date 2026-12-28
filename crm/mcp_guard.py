@@ -6,7 +6,11 @@ INTEGRATION_USER = "sales@haight.ai"
 
 MCP_PATH = "/api/v2/mcp"
 
-# Ausschließlich freigegebene Tools
+
+# ==================================================
+# ALLOWED MCP TOOLS
+# ==================================================
+
 ALLOWED_TOOLS = {
     "search_doctypes",
     "get_doctype_schema",
@@ -15,7 +19,11 @@ ALLOWED_TOOLS = {
     "count_documents",
 }
 
-# MCP-Protokollfunktionen
+
+# ==================================================
+# ALLOWED MCP PROTOCOL METHODS
+# ==================================================
+
 ALLOWED_PROTOCOL_METHODS = {
     "initialize",
     "notifications/initialized",
@@ -24,7 +32,11 @@ ALLOWED_PROTOCOL_METHODS = {
     "tools/list",
 }
 
-# Freigegebene CRM-Dokumenttypen
+
+# ==================================================
+# ALLOWED CRM DOCTYPES
+# ==================================================
+
 ALLOWED_DOCTYPES = {
     "Contact",
     "CRM Organization",
@@ -43,29 +55,44 @@ ALLOWED_DOCTYPES = {
     "CRM Call Log",
 }
 
-# Endpunkte für OAuth und Anmeldung
+
+# ==================================================
+# AUTHENTICATION ENDPOINTS
+# ==================================================
+
 AUTH_ENDPOINTS = {
     "/api/method/login": {"POST"},
+
     "/api/method/logout": {"POST"},
+
     "/api/method/frappe.integrations.oauth2.authorize": {
         "GET", "POST"
     },
+
     "/api/method/frappe.integrations.oauth2.approve": {
         "POST"
     },
+
     "/api/method/frappe.integrations.oauth2.get_token": {
         "POST"
     },
+
     "/api/method/frappe.integrations.oauth2.revoke_token": {
         "POST"
     },
+
     "/api/method/frappe.integrations.oauth2.openid_profile": {
         "GET", "POST"
     },
 }
 
 
+# ==================================================
+# DENY UNAUTHORIZED OPERATIONS
+# ==================================================
+
 def deny():
+
     frappe.flags.disable_traceback = True
 
     frappe.throw(
@@ -74,28 +101,51 @@ def deny():
     )
 
 
+# ==================================================
+# MAIN SECURITY GUARD
+# ==================================================
+
 def validate_request():
 
-    # Andere Benutzer bleiben unverändert.
-    if frappe.session.user != INTEGRATION_USER:
-        return
-
+    user = frappe.session.user
     request = frappe.local.request
+
     path = request.path
     method = request.method
     cmd = frappe.form_dict.get("cmd")
 
-    # Native MCP-Verbindung
-    if path == MCP_PATH:
+    # ==============================================
+    # MCP SECURITY FOR ALL USERS
+    # ==============================================
 
-        # Keine alternativen RPC-Aufrufe.
+    if path.rstrip("/") == MCP_PATH:
+
+        # No alternative RPC commands.
         if cmd is not None:
             deny()
 
+        # Let native Frappe authentication handle
+        # unauthenticated requests and OAuth challenges.
+        if user in (None, "", "Guest"):
+            return
+
+        # Apply the same MCP restrictions to every
+        # authenticated user, including administrators.
         validate_mcp_request(request)
+
         return
 
-    # Explizit erlaubte Authentifizierungsendpunkte.
+    # ==============================================
+    # NORMAL CRM ACCESS FOR PERSONAL ACCOUNTS
+    # ==============================================
+
+    if user != INTEGRATION_USER:
+        return
+
+    # ==============================================
+    # ADDITIONAL RESTRICTIONS FOR INTEGRATION USER
+    # ==============================================
+
     if path in AUTH_ENDPOINTS:
 
         if method not in AUTH_ENDPOINTS[path]:
@@ -108,7 +158,7 @@ def validate_request():
 
         return
 
-    # Browserbasierte Anmeldung für OAuth.
+    # Browser-based OAuth login.
     if path in {"/", "/login"}:
 
         if method == "POST" and cmd == "login":
@@ -121,10 +171,14 @@ def validate_request():
         ):
             return
 
-    # Alle anderen HTTP-Zugriffe des
-    # Integrationsbenutzers werden gesperrt.
+    # Deny all other HTTP requests for the
+    # dedicated integration user.
     deny()
 
+
+# ==================================================
+# MCP REQUEST VALIDATION
+# ==================================================
 
 def validate_mcp_request(request):
 
@@ -139,7 +193,7 @@ def validate_mcp_request(request):
     except (ValueError, UnicodeDecodeError):
         deny()
 
-    # Keine Batch-Anfragen.
+    # Reject batch requests.
     if not isinstance(payload, dict):
         deny()
 
@@ -160,15 +214,17 @@ def validate_mcp_request(request):
     if not isinstance(params, dict):
         deny()
 
-    # MCP-Verbindungsaufbau und Tool-Discovery.
+    # Allow MCP initialization and tool discovery.
     if rpc_method in ALLOWED_PROTOCOL_METHODS:
         return
 
-    # Nur explizit erlaubte Tools dürfen laufen.
+    # Reject all unsupported protocol methods.
     if rpc_method != "tools/call":
         deny()
 
-    if set(params) - {"name", "arguments", "_meta"}:
+    if set(params) - {
+        "name", "arguments", "_meta"
+    }:
         deny()
 
     tool_name = params.get("name")
@@ -177,13 +233,14 @@ def validate_mcp_request(request):
     if not isinstance(tool_name, str):
         deny()
 
+    # Only explicitly allowed tools may execute.
     if tool_name not in ALLOWED_TOOLS:
         deny()
 
     if not isinstance(arguments, dict):
         deny()
 
-    # Dokumentzugriff nur auf freigegebene Typen.
+    # Restrict document access to allowed DocTypes.
     if tool_name != "search_doctypes":
 
         doctype = arguments.get("doctype")
