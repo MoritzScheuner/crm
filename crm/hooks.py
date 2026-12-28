@@ -427,6 +427,11 @@ ignore_links_on_delete = ["Failed Lead Sync Log"]
 auth_hooks = [
     "crm.mcp_guard.validate_request"
 ]
+
+override_mcp_tools = {
+    "create_document": "crm.mcp_guard.guarded_create_document"
+}
+
 on_session_creation = ["crm.api.onboarding.complete_setup_for_fc_site"]
 
 after_migrate = [
