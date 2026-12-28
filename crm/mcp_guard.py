@@ -1,8 +1,16 @@
+import math
+
 import frappe
 import orjson
+from frappe.utils import cint
 
+
+# ==================================================
+# USER AND ROLE CONFIGURATION
+# ==================================================
 
 INTEGRATION_USER = "sales@haight.ai"
+WRITE_ROLE = "Haight AI Write"
 
 MCP_PATH = "/api/v2/mcp"
 
@@ -11,7 +19,7 @@ MCP_PATH = "/api/v2/mcp"
 # ALLOWED MCP TOOLS
 # ==================================================
 
-ALLOWED_TOOLS = {
+READ_TOOLS = {
     "search_doctypes",
     "get_doctype_schema",
     "list_documents",
@@ -19,10 +27,10 @@ ALLOWED_TOOLS = {
     "count_documents",
 }
 
-
-# ==================================================
-# ALLOWED MCP PROTOCOL METHODS
-# ==================================================
+WRITE_TOOLS = {
+    "create_document",
+    "update_document",
+}
 
 ALLOWED_PROTOCOL_METHODS = {
     "initialize",
@@ -34,7 +42,7 @@ ALLOWED_PROTOCOL_METHODS = {
 
 
 # ==================================================
-# ALLOWED CRM DOCTYPES
+# ALLOWED READ DOCTYPES
 # ==================================================
 
 ALLOWED_DOCTYPES = {
@@ -53,6 +61,146 @@ ALLOWED_DOCTYPES = {
     "CRM Territory",
     "CRM Industry",
     "CRM Call Log",
+}
+
+
+# ==================================================
+# ALLOWED WRITE FIELDS
+# ==================================================
+
+WRITE_FIELDS = {
+
+    "CRM Organization": {
+        "organization_name",
+        "website",
+        "company_description",
+        "industry",
+        "territory",
+        "no_of_employees",
+        "annual_revenue",
+        "currency",
+        "linkedin",
+    },
+
+    "Contact": {
+        "first_name",
+        "middle_name",
+        "last_name",
+        "designation",
+        "department",
+        "company_name",
+        "custom_linked_organization",
+        "custom_profile",
+        "custom_relationship_type",
+        "custom_linkedin_profile",
+    },
+
+    "CRM Lead": {
+        "first_name",
+        "middle_name",
+        "last_name",
+        "email",
+        "phone",
+        "mobile_no",
+        "organization",
+        "custom_linked_organization",
+        "custom_existing_contact",
+        "website",
+        "company_description",
+        "linkedin",
+        "territory",
+        "industry",
+        "job_title",
+        "source",
+        "status",
+        "no_of_employees",
+        "annual_revenue",
+        "lost_reason",
+        "lost_notes",
+    },
+
+    "CRM Deal": {
+        "organization",
+        "organization_name",
+        "contact",
+        "lead",
+        "lead_name",
+        "status",
+        "next_step",
+        "probability",
+        "expected_deal_value",
+        "deal_value",
+        "currency",
+        "expected_closure_date",
+        "source",
+        "first_name",
+        "last_name",
+        "email",
+        "phone",
+        "mobile_no",
+        "job_title",
+        "website",
+        "company_description",
+        "linkedin",
+        "industry",
+        "territory",
+        "lost_reason",
+        "lost_notes",
+    },
+
+    "FCRM Note": {
+        "title",
+        "content",
+    },
+
+    "CRM Task": {
+        "title",
+        "description",
+        "priority",
+        "status",
+        "start_date",
+        "due_date",
+    },
+}
+
+
+# These fields may only be supplied when
+# creating a new document.
+
+CREATE_ONLY_FIELDS = {
+
+    "Contact": {
+        "email_ids",
+        "phone_nos",
+    },
+
+    "FCRM Note": {
+        "reference_doctype",
+        "reference_docname",
+    },
+
+    "CRM Task": {
+        "reference_doctype",
+        "reference_docname",
+    },
+}
+
+
+# Allowed parent records for notes and tasks.
+
+ALLOWED_REFERENCE_DOCTYPES = {
+    "CRM Lead",
+    "CRM Deal",
+    "CRM Organization",
+    "Contact",
+}
+
+
+NUMERIC_FIELDS = {
+    "annual_revenue",
+    "expected_deal_value",
+    "deal_value",
+    "probability",
 }
 
 
@@ -114,37 +262,28 @@ def validate_request():
     method = request.method
     cmd = frappe.form_dict.get("cmd")
 
-    # ==============================================
-    # MCP SECURITY FOR ALL USERS
-    # ==============================================
+    # Apply MCP restrictions to all users.
 
     if path.rstrip("/") == MCP_PATH:
 
-        # No alternative RPC commands.
         if cmd is not None:
             deny()
 
-        # Let native Frappe authentication handle
-        # unauthenticated requests and OAuth challenges.
+        # Native authentication handles
+        # unauthenticated requests.
+
         if user in (None, "", "Guest"):
             return
 
-        # Apply the same MCP restrictions to every
-        # authenticated user, including administrators.
         validate_mcp_request(request)
-
         return
 
-    # ==============================================
-    # NORMAL CRM ACCESS FOR PERSONAL ACCOUNTS
-    # ==============================================
+    # Regular CRM access for personal accounts.
 
     if user != INTEGRATION_USER:
         return
 
-    # ==============================================
-    # ADDITIONAL RESTRICTIONS FOR INTEGRATION USER
-    # ==============================================
+    # Additional restrictions for integration user.
 
     if path in AUTH_ENDPOINTS:
 
@@ -159,6 +298,7 @@ def validate_request():
         return
 
     # Browser-based OAuth login.
+
     if path in {"/", "/login"}:
 
         if method == "POST" and cmd == "login":
@@ -171,8 +311,8 @@ def validate_request():
         ):
             return
 
-    # Deny all other HTTP requests for the
-    # dedicated integration user.
+    # Deny other HTTP access for integration user.
+
     deny()
 
 
@@ -193,7 +333,6 @@ def validate_mcp_request(request):
     except (ValueError, UnicodeDecodeError):
         deny()
 
-    # Reject batch requests.
     if not isinstance(payload, dict):
         deny()
 
@@ -214,11 +353,9 @@ def validate_mcp_request(request):
     if not isinstance(params, dict):
         deny()
 
-    # Allow MCP initialization and tool discovery.
     if rpc_method in ALLOWED_PROTOCOL_METHODS:
         return
 
-    # Reject all unsupported protocol methods.
     if rpc_method != "tools/call":
         deny()
 
@@ -233,20 +370,275 @@ def validate_mcp_request(request):
     if not isinstance(tool_name, str):
         deny()
 
-    # Only explicitly allowed tools may execute.
-    if tool_name not in ALLOWED_TOOLS:
-        deny()
-
     if not isinstance(arguments, dict):
         deny()
 
-    # Restrict document access to allowed DocTypes.
-    if tool_name != "search_doctypes":
+    # Read operations.
 
-        doctype = arguments.get("doctype")
+    if tool_name in READ_TOOLS:
 
-        if not isinstance(doctype, str):
+        if tool_name != "search_doctypes":
+
+            doctype = arguments.get("doctype")
+
+            if not isinstance(doctype, str):
+                deny()
+
+            if doctype not in ALLOWED_DOCTYPES:
+                deny()
+
+        return
+
+    # Restricted write operations.
+
+    if tool_name in WRITE_TOOLS:
+
+        validate_write_request(
+            tool_name,
+            arguments
+        )
+
+        return
+
+    # All other tools are blocked by default.
+
+    deny()
+
+
+# ==================================================
+# WRITE AUTHORIZATION
+# ==================================================
+
+def validate_write_request(tool_name, arguments):
+
+    user = frappe.session.user
+
+    # Personal accounts remain read-only via MCP.
+
+    if user != INTEGRATION_USER:
+        deny()
+
+    # Explicit write role is mandatory.
+
+    if WRITE_ROLE not in frappe.get_roles(user):
+        deny()
+
+    is_create = tool_name == "create_document"
+
+    expected_arguments = (
+        {"doctype", "data"}
+        if is_create
+        else {"doctype", "name", "data"}
+    )
+
+    if set(arguments) != expected_arguments:
+        deny()
+
+    doctype = arguments.get("doctype")
+    data = arguments.get("data")
+
+    if not isinstance(doctype, str):
+        deny()
+
+    if doctype not in WRITE_FIELDS:
+        deny()
+
+    if not isinstance(data, dict) or not data:
+        deny()
+
+    allowed_fields = set(WRITE_FIELDS[doctype])
+
+    if is_create:
+        allowed_fields.update(
+            CREATE_ONLY_FIELDS.get(doctype, set())
+        )
+
+    # Reject system fields and unknown fields.
+
+    if set(data) - allowed_fields:
+        deny()
+
+    # Block deal writes if ERPNext integration
+    # becomes enabled in the future.
+
+    if doctype == "CRM Deal":
+
+        if cint(
+            frappe.db.get_single_value(
+                "ERPNext CRM Settings", "enabled"
+            )
+        ):
             deny()
 
-        if doctype not in ALLOWED_DOCTYPES:
+    # Native Frappe permission checks.
+
+    existing_doc = None
+
+    if is_create:
+
+        if not frappe.has_permission(
+            doctype, ptype="create"
+        ):
             deny()
+
+    else:
+
+        name = arguments.get("name")
+
+        if not isinstance(name, str) or not name.strip():
+            deny()
+
+        existing_doc = frappe.get_doc(doctype, name)
+
+        existing_doc.check_permission("write")
+
+    # Validate submitted fields.
+
+    for fieldname, value in data.items():
+
+        if fieldname in {"email_ids", "phone_nos"}:
+
+            if doctype != "Contact" or not is_create:
+                deny()
+
+            validate_contact_rows(fieldname, value)
+
+        else:
+
+            validate_scalar(fieldname, value)
+
+    # Notes and tasks must reference an allowed,
+    # readable CRM record.
+
+    if doctype in {"FCRM Note", "CRM Task"}:
+
+        if is_create:
+
+            validate_reference(
+                data.get("reference_doctype"),
+                data.get("reference_docname"),
+            )
+
+        else:
+
+            validate_reference(
+                existing_doc.get("reference_doctype"),
+                existing_doc.get("reference_docname"),
+            )
+
+
+# ==================================================
+# SCALAR FIELD VALIDATION
+# ==================================================
+
+def validate_scalar(fieldname, value):
+
+    # Native Frappe validation determines
+    # whether an individual field may be empty.
+
+    if value is None:
+        return
+
+    if fieldname in NUMERIC_FIELDS:
+
+        if type(value) not in (int, float):
+            deny()
+
+        if not math.isfinite(value) or value < 0:
+            deny()
+
+        if fieldname == "probability" and value > 100:
+            deny()
+
+        return
+
+    # Other permitted fields must be strings.
+    # No nested objects or arbitrary child tables.
+
+    if not isinstance(value, str):
+        deny()
+
+    if len(value) > 50000:
+        deny()
+
+
+# ==================================================
+# CONTACT CHILD TABLE VALIDATION
+# ==================================================
+
+def validate_contact_rows(fieldname, rows):
+
+    # Only allowed during creation of a Contact.
+
+    if not isinstance(rows, list) or len(rows) > 20:
+        deny()
+
+    if fieldname == "email_ids":
+
+        required_field = "email_id"
+
+        allowed_fields = {
+            "email_id",
+            "is_primary",
+        }
+
+    elif fieldname == "phone_nos":
+
+        required_field = "phone"
+
+        allowed_fields = {
+            "phone",
+            "is_primary_phone",
+            "is_primary_mobile_no",
+        }
+
+    else:
+        deny()
+
+    for row in rows:
+
+        if not isinstance(row, dict):
+            deny()
+
+        if set(row) - allowed_fields:
+            deny()
+
+        value = row.get(required_field)
+
+        if not isinstance(value, str) or not value.strip():
+            deny()
+
+        if len(value) > 320:
+            deny()
+
+        for key in allowed_fields - {required_field}:
+
+            if key in row:
+
+                flag = row[key]
+
+                if type(flag) not in (bool, int):
+                    deny()
+
+                if flag not in (0, 1):
+                    deny()
+
+
+# ==================================================
+# CRM REFERENCE VALIDATION
+# ==================================================
+
+def validate_reference(doctype, name):
+
+    if not isinstance(doctype, str):
+        deny()
+
+    if doctype not in ALLOWED_REFERENCE_DOCTYPES:
+        deny()
+
+    if not isinstance(name, str) or not name.strip():
+        deny()
+
+    reference = frappe.get_doc(doctype, name)
+
+    reference.check_permission("read")
