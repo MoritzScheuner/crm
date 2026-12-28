@@ -424,9 +424,9 @@ ignore_links_on_delete = ["Failed Lead Sync Log"]
 # Authentication and authorization
 # --------------------------------
 
-# auth_hooks = [
-# "crm.auth.validate"
-# ]
+auth_hooks = [
+    "crm.security.mcp_guard.validate_request"
+]
 
 on_session_creation = ["crm.api.onboarding.complete_setup_for_fc_site"]
 
