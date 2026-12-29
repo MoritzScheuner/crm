@@ -15,7 +15,13 @@ from frappe.utils import cint
 # USER AND ROLE CONFIGURATION
 # ==================================================
 
+# The integration account keeps its dedicated HTTP restrictions.
 INTEGRATION_USER = "sales@haight.ai"
+PERSONAL_MCP_USERS = frozenset({
+    "moritz.scheuner@haight.ai",
+    "ismail.baris@haight.ai",
+})
+APPROVED_MCP_USERS = PERSONAL_MCP_USERS | {INTEGRATION_USER}
 WRITE_ROLE = "Haight AI Write"
 
 # Design is opt-in via a separate role. Actual handler overrides must resolve.
@@ -300,6 +306,20 @@ def deny():
     )
 
 
+def require_mcp_role(role):
+    """Authorize the authenticated identity, never an identity from tool data."""
+    user = frappe.session.user
+    if user not in APPROVED_MCP_USERS or role not in frappe.get_roles(user):
+        deny()
+    return user
+
+
+def is_bearer_request(request):
+    # Frappe OAuth uses the Authorization: Bearer header. Never log the token.
+    header = request.headers.get("Authorization", "")
+    return isinstance(header, str) and bool(re.match(r"^\s*bearer(?:\s|$)", header, re.I))
+
+
 # ==================================================
 # MAIN SECURITY GUARD
 # ==================================================
@@ -329,12 +349,16 @@ def validate_request():
         validate_mcp_request(request)
         return
 
-    # Regular CRM access for personal accounts.
-
+    # Keep normal personal Desk sessions and existing non-OAuth API-key access
+    # unchanged. Restrict ALL OAuth bearer requests for these two identities
+    # outside MCP; otherwise an admin-scoped OAuth token could call REST/RPC.
+    # This intentionally also affects unrelated OAuth clients of these users.
     if user != INTEGRATION_USER:
-        return
+        if user not in PERSONAL_MCP_USERS or not is_bearer_request(request):
+            return
 
-    # Additional restrictions for integration user.
+    # Dedicated integration user or approved personal OAuth bearer request:
+    # allow only the pre-existing authentication endpoints, not generic REST.
 
     if path in AUTH_ENDPOINTS:
 
@@ -469,17 +493,8 @@ def validate_mcp_request(request):
 
 def validate_write_request(tool_name, arguments):
 
-    user = frappe.session.user
-
-    # Personal accounts remain read-only via MCP.
-
-    if user != INTEGRATION_USER:
-        deny()
-
-    # Explicit write role is mandatory.
-
-    if WRITE_ROLE not in frappe.get_roles(user):
-        deny()
+    # Admin privileges alone are not authorization for MCP writes.
+    require_mcp_role(WRITE_ROLE)
 
     is_create = tool_name == "create_document"
 
@@ -1133,10 +1148,7 @@ def guarded_create_document(doctype, data):
     # Defense in depth: repeat authorization at the actual handler boundary.
     if not ENABLE_IMAGE_UPLOADS:
         deny()
-    if frappe.session.user != INTEGRATION_USER:
-        deny()
-    if WRITE_ROLE not in frappe.get_roles(INTEGRATION_USER):
-        deny()
+    actor = require_mcp_role(WRITE_ROLE)
     if not isinstance(data, dict):
         deny()
     sanitized, ext = validate_image_upload(data)
@@ -1152,7 +1164,7 @@ def guarded_create_document(doctype, data):
     if not isinstance(result, dict):
         deny()
     file_doc = require_link("File", result.get("name"))
-    if (file_doc.get("owner") != INTEGRATION_USER
+    if (file_doc.get("owner") != actor
             or file_doc.get("file_name") != safe_data["file_name"]
             or cint(file_doc.get("is_private")) != 1
             or cint(file_doc.get("is_folder") or 0) != 0
@@ -1191,7 +1203,7 @@ def validate_image_link(doctype, existing, field, url):
     matches = frappe.get_all("File", filters={
         "file_url": url, "attached_to_doctype": doctype,
         "attached_to_name": existing.name, "attached_to_field": field,
-        "is_private": 1, "is_folder": 0, "owner": INTEGRATION_USER,
+        "is_private": 1, "is_folder": 0, "owner": frappe.session.user,
     }, fields=["name", "file_size", "file_name"], limit=2)
     # Verify native read permission for the referenced attachment.
     for m in matches:
