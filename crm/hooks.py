@@ -429,7 +429,14 @@ auth_hooks = [
 ]
 
 override_mcp_tools = {
-    "create_document": "crm.mcp_guard.guarded_create_document"
+    "create_document":
+        "crm.mcp_guard.guarded_create_document",
+
+    "update_document":
+        "crm.mcp_guard.guarded_update_document",
+
+    "get_document":
+        "crm.mcp_guard.guarded_get_document",
 }
 
 on_session_creation = ["crm.api.onboarding.complete_setup_for_fc_site"]
