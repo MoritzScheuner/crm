@@ -14,7 +14,6 @@ import frappe
 from frappe.utils import cint
 
 DESIGN_ROLE = "Haight AI Design"
-USER = "sales@haight.ai"
 DESIGN_TYPES = {
     "Custom Field", "Property Setter", "CRM Fields Layout",
     "CRM View Settings", "CRM Dashboard",
@@ -65,8 +64,18 @@ def deny():
 
 
 def require_role():
-    if frappe.session.user != USER or DESIGN_ROLE not in frappe.get_roles(USER):
-        deny()
+    from crm.mcp_guard import require_mcp_role
+    return require_mcp_role(DESIGN_ROLE)
+
+
+def actor():
+    return frappe.session.user
+
+
+def approved_creator(user):
+    from crm.mcp_guard import APPROVED_MCP_USERS
+    return user in APPROVED_MCP_USERS
+
 
 
 def checked_text(value, maximum=200, empty=False, multiline=False):
@@ -142,10 +151,10 @@ def readable(config_type, doc):
     if config_type in SCOPES:
         target_ok(config_type, doc.get(SCOPES[config_type]))
     if config_type == "CRM View Settings":
-        if not cint(doc.get("public") or 0) and doc.get("user") != USER:
+        if not cint(doc.get("public") or 0) and doc.get("user") != actor():
             deny()
     elif config_type == "CRM Dashboard":
-        if cint(doc.get("private") or 0) and doc.get("user") != USER:
+        if cint(doc.get("private") or 0) and doc.get("user") != actor():
             deny()
     doc.check_permission("read")
 
@@ -154,14 +163,14 @@ def read_filters(dt, filters):
     if not isinstance(filters, dict):
         deny()
     if dt == "CRM Dashboard":
-        if filters not in ({"private": 0}, {"private": 1, "user": USER}):
+        if filters not in ({"private": 0}, {"private": 1, "user": actor()}):
             deny()
         return
     scope = SCOPES[dt]
     target_ok(dt, filters.get(scope))
     if dt == "CRM View Settings":
         if filters not in ({scope: filters[scope], "public": 1},
-                           {scope: filters[scope], "user": USER}):
+                           {scope: filters[scope], "user": actor()}):
             deny()
     elif set(filters) != {scope}:
         deny()
@@ -251,10 +260,12 @@ def dynamic_field(dt, name):
     """Only fields created by this integration using the protected prefix."""
     if dt not in TARGETS or not isinstance(name, str) or not name.startswith(FIELD_PREFIX):
         deny()
-    cfname = frappe.db.exists("Custom Field", {"dt": dt, "fieldname": name, "owner": USER})
+    cfname = frappe.db.exists("Custom Field", {"dt": dt, "fieldname": name})
     if not cfname:
         deny()
     cf = frappe.get_doc("Custom Field", cfname)
+    if not approved_creator(cf.get("owner")):
+        deny()
     effective = safe_field(dt, name)
     typ = cf.get("fieldtype")
     if (typ not in FIELD_TYPES or typ != effective.get("fieldtype")
@@ -496,9 +507,9 @@ def validate_view(data, existing):
         if set(data) - base:
             deny()
         dt = existing.get("dt")
-        if (existing.get("owner") != USER or cint(existing.get("is_standard") or 0)
+        if (existing.get("owner") != actor() or cint(existing.get("is_standard") or 0)
                 or existing.get("type") != "list"
-                or (not cint(existing.get("public") or 0) and existing.get("user") != USER)):
+                or (not cint(existing.get("public") or 0) and existing.get("user") != actor())):
             deny()
     target_ok("CRM View Settings", dt)
     if "label" in data:
@@ -604,7 +615,10 @@ def validate_dashboard(data, existing):
     else:
         if set(data) != {"layout"}:
             deny()
-        if existing.name != "Manager Dashboard" and existing.get("owner") != USER:
+        if cint(existing.get("private") or 0):
+            if existing.get("owner") != actor() or existing.get("user") != actor():
+                deny()
+        elif existing.name != "Manager Dashboard" and existing.get("owner") != actor():
             deny()
     dashboard_layout(data["layout"])
 
@@ -644,7 +658,7 @@ def view_data(data, existing=None):
     dt = existing.get("dt") if existing else data["dt"]
     if existing is None:
         public = flag(data.get("public", 0))
-        out.update({"type": "list", "user": "" if public else USER, "public": public,
+        out.update({"type": "list", "user": "" if public else actor(), "public": public,
                     "is_standard": 0, "is_default": 0, "pinned": 0,
                     "route_name": ROUTES[dt], "load_default_columns": 0,
                     "filters": data.get("filters", "{}"), "order_by": data.get("order_by", "modified desc")})
@@ -665,7 +679,7 @@ def prepare_create(dt, data):
         return view_data(data)
     if dt == "CRM Dashboard":
         private = flag(data.get("private", 1))
-        return {**data, "private": private, "user": USER if private else ""}
+        return {**data, "private": private, "user": actor() if private else ""}
     if dt == "Custom Field":
         # Explicit non-destructive defaults, not user-controlled metadata.
         return {**data, "reqd": 0, "read_only": 0, "hidden": 0, "permlevel": 0,
