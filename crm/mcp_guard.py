@@ -18,6 +18,10 @@ from frappe.utils import cint
 INTEGRATION_USER = "sales@haight.ai"
 WRITE_ROLE = "Haight AI Write"
 
+# Design is opt-in via a separate role. Actual handler overrides must resolve.
+DESIGN_DOCTYPES = {"Custom Field", "Property Setter", "CRM Fields Layout",
+                   "CRM View Settings", "CRM Dashboard"}
+
 MCP_PATH = "/api/v2/mcp"
 
 # Enabled only when the running Frappe registry resolves our sanitizer.
@@ -431,7 +435,12 @@ def validate_mcp_request(request):
             if not isinstance(doctype, str):
                 deny()
 
-            if doctype == "Address":
+            if doctype in DESIGN_DOCTYPES:
+                from crm import mcp_design_guard as design
+                if tool_name == "get_document":
+                    require_design_override(tool_name)
+                design.validate_read(tool_name, arguments)
+            elif doctype == "Address":
                 validate_address_read(tool_name, arguments)
             elif doctype not in ALLOWED_DOCTYPES:
                 deny()
@@ -492,6 +501,12 @@ def validate_write_request(tool_name, arguments):
     if not isinstance(data, dict) or not data:
         deny()
 
+    if doctype in DESIGN_DOCTYPES:
+        from crm import mcp_design_guard as design
+        require_design_override(tool_name)
+        design.validate_write(tool_name, arguments)
+        return
+
     if doctype == "File":
         if not is_create or not ENABLE_IMAGE_UPLOADS:
             deny()
@@ -523,8 +538,13 @@ def validate_write_request(tool_name, arguments):
 
     # Reject system fields and unknown fields.
 
-    if set(data) - allowed_fields:
-        deny()
+    dynamic_fields = set(data) - allowed_fields
+    if dynamic_fields:
+        if any(not isinstance(f, str) or not f.startswith("custom_haight_ai_") for f in dynamic_fields):
+            deny()
+        from crm import mcp_design_guard as design
+        for field in dynamic_fields:
+            design.validate_dynamic_value(doctype, field, data[field])
 
     # Block deal writes if ERPNext integration
     # becomes enabled in the future.
@@ -566,6 +586,9 @@ def validate_write_request(tool_name, arguments):
     # Validate submitted fields.
 
     for fieldname, value in data.items():
+
+        if fieldname in dynamic_fields:
+            continue
 
         if fieldname in {"email_ids", "phone_nos"}:
 
@@ -1058,13 +1081,53 @@ def require_image_override():
         deny()
 
 
+def require_design_override(tool_name):
+    # The auth hook must not allow a design operation if its constrained
+    # handler is missing or overridden by a different app.
+    try:
+        from frappe.mcp.tools import resolve_handler
+        from frappe.mcp.tools.documents import CREATE_DOCUMENT, UPDATE_DOCUMENT, GET_DOCUMENT
+        registry = {
+            "create_document": (CREATE_DOCUMENT, guarded_create_document),
+            "update_document": (UPDATE_DOCUMENT, guarded_update_document),
+            "get_document": (GET_DOCUMENT, guarded_get_document),
+        }
+        tool, expected = registry[tool_name]
+        handler = resolve_handler(tool)
+    except (ImportError, AttributeError, KeyError):
+        deny()
+    if handler is not expected:
+        deny()
+
+
+def guarded_get_document(doctype, name):
+    from frappe.mcp.tools.documents import get_document as native_get
+    if doctype in DESIGN_DOCTYPES:
+        from crm import mcp_design_guard as design
+        design.validate_read("get_document", {"doctype": doctype, "name": name})
+        return design.project(doctype, native_get(doctype, name))
+    return native_get(doctype, name)
+
+
+def guarded_update_document(doctype, name, data):
+    from frappe.mcp.tools.documents import update_document as native_update
+    validate_write_request("update_document", {"doctype": doctype, "name": name, "data": data})
+    if doctype in DESIGN_DOCTYPES:
+        from crm import mcp_design_guard as design
+        return design.project(doctype, native_update(doctype, name, design.prepare_update(doctype, name, data)))
+    return native_update(doctype, name, data)
+
+
 def guarded_create_document(doctype, data):
-    """Override only native create_document; keep all regular native CRM behavior."""
+    """Preserve native writes and the image sanitizer. Constrain design data."""
     from frappe.mcp.tools.documents import create_document as native_create_document
 
     if doctype != "File":
         # Requests still pass the existing global auth hook.
         validate_write_request("create_document", {"doctype": doctype, "data": data})
+        if doctype in DESIGN_DOCTYPES:
+            from crm import mcp_design_guard as design
+            return design.project(doctype, native_create_document(doctype, design.prepare_create(doctype, data)))
         return native_create_document(doctype, data)
 
     # Defense in depth: repeat authorization at the actual handler boundary.
