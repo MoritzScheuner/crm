@@ -428,6 +428,12 @@ auth_hooks = [
     "crm.mcp_guard.validate_request"
 ]
 
+extend_doctype_class = {
+    "Communication": [
+        "crm.mcp_security.communication.HistoricalCommunicationMixin"
+    ]
+}
+
 override_mcp_tools = {
     "create_document":
         "crm.mcp_guard.guarded_create_document",
