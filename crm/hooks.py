@@ -243,8 +243,11 @@ override_doctype_class = {
 
 # Mixins stack with other apps' overrides, e.g. Helpdesk's Assignment Rule
 extend_doctype_class = {
-	"Data Import": ["crm.overrides.data_import.DataImportListView"],
-	"Assignment Rule": ["crm.overrides.assignment_rule.CRMAssignmentRule"],
+    "Data Import": ["crm.overrides.data_import.DataImportListView"],
+    "Assignment Rule": ["crm.overrides.assignment_rule.CRMAssignmentRule"],
+    "Communication": [
+        "crm.mcp_security.communication.HistoricalCommunicationMixin"
+    ],
 }
 
 # Frappe v15 has no extend_doctype_class
@@ -427,12 +430,6 @@ ignore_links_on_delete = ["Failed Lead Sync Log"]
 auth_hooks = [
     "crm.mcp_guard.validate_request"
 ]
-
-extend_doctype_class = {
-    "Communication": [
-        "crm.mcp_security.communication.HistoricalCommunicationMixin"
-    ]
-}
 
 override_mcp_tools = {
     "create_document":
