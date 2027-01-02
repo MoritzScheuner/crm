@@ -58,13 +58,22 @@ def send_scheduled_email_now(name: str):
 
 def stamp_send_time(doc, method=None):
 	"""Date a scheduled email by when it went out, not when it was written."""
+
+	if doc.get("custom_haight_mcp_import_id"):
+		return
+
 	if doc.delivery_status != "Sent" or not doc.send_after:
 		return
-	# Already stamped: the send happens after send_after, so the date has moved past it
+
 	if get_datetime(doc.communication_date) >= get_datetime(doc.send_after):
 		return
+
 	frappe.db.set_value(
-		"Communication", doc.name, "communication_date", now_datetime(), update_modified=False
+		"Communication",
+		doc.name,
+		"communication_date",
+		now_datetime(),
+		update_modified=False,
 	)
 
 
