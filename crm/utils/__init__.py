@@ -294,10 +294,16 @@ def update_modified_background(doctype: str, docname: str):
 
 
 def on_communication_insert(doc: Communication, method: str | None = None):
+	if doc.get("custom_haight_mcp_import_id"):
+		return
+
 	create_lead_from_incoming_email(doc)
 
 
 def on_communication_update(doc: Communication, method: str | None = None):
+	if doc.get("custom_haight_mcp_import_id"):
+		return
+
 	if not (doc.reference_doctype and doc.reference_name):
 		return
 
@@ -315,8 +321,12 @@ def on_communication_update(doc: Communication, method: str | None = None):
 	if status:
 		last_communication = frappe.get_last_doc(
 			"Communication",
-			{"reference_doctype": doc.reference_doctype, "reference_name": doc.reference_name},
+			{
+				"reference_doctype": doc.reference_doctype,
+				"reference_name": doc.reference_name,
+			},
 		)
+
 		if last_communication and last_communication.name == doc.name:
 			values["communication_status"] = status
 
