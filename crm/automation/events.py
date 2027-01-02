@@ -54,14 +54,31 @@ EVENTS = {
 
 def on_communication(doc, method=None):
 	"""Emit the prospect message event for an email against a Lead or Deal."""
+
+	if doc.get("custom_haight_mcp_import_id"):
+		return
+
 	if not _enabled() or doc.reference_doctype not in CRM_REFERENCE_DOCTYPES:
 		return
+
 	if doc.communication_type != "Communication":
 		return
-	event = "crm.prospect_message_sent" if doc.sent_or_received == "Sent" else "crm.prospect_message_received"
+
+	event = (
+		"crm.prospect_message_sent"
+		if doc.sent_or_received == "Sent"
+		else "crm.prospect_message_received"
+	)
+
 	thread = _email_thread_key(doc)
 	payload = _message_payload(doc, doc.name, "Email", thread)
-	_emit_correlated(event, doc, payload, [thread, _record_key(doc)])
+
+	_emit_correlated(
+		event,
+		doc,
+		payload,
+		[thread, _record_key(doc)],
+	)
 
 
 def on_whatsapp_message(doc, method=None):
